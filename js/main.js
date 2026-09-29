@@ -1,156 +1,234 @@
 /**
- * Punto de entrada: orquesta audio, mapeo y motor visual.
- * p5 y las clases (audioAnalyzer.js, mapping.js, visualEngine.js) se cargan
- * como scripts clásicos en index.html para que funcione con file://; los ES
- * modules suelen bloquearse al abrir el HTML sin servidor (CORS).
+ * LECCIÓN 1 · Punto de entrada
+ * -----------------------------
+ * Aquí conectamos las piezas:
+ *   capture.js      → muestras crudas
+ *   features.js     → RMS, tono, tipos de fuente (heurística)
+ *   instruments.js  → varios instrumentos a la vez (YAMNet / ML)
+ *   scopes.js       → dibujo
  */
 
-const audio = new AudioAnalyzer();
+import { AudioCapture } from "./audio/capture.js";
+import {
+  rms,
+  toDb,
+  detectPitch,
+  hzToNote,
+  estimateSourcePresence,
+} from "./audio/features.js";
+import { InstrumentDetector } from "./audio/instruments.js";
+import { drawWaveform, drawSpectrum, drawMeter } from "./ui/scopes.js";
 
-/** Estado de UI enlazado a sliders (valores por defecto alineados con index.html). */
-const ui = {
-  persistence: 0.12,
-  silenceDissolve: 0.22,
-  inputGain: 1.6,
-  lowWeight: 1,
-  midWeight: 1,
-  highWeight: 1,
-  pulseWeight: 1,
-  noiseScale: 0.0018,
-  turbulence: 1,
-  density: 1800,
-  paintThreshold: 0.38,
-  paintCooldownMs: 175,
-  paintFadeWhileSound: 1.2,
-  paintFadeSilenceMult: 26,
-  paintFlatnessMax: 0.41,
-  paintRmsExcessMin: 0.075,
-  paintBandBodyMin: 0.048,
-};
+// ---------- Referencias al DOM ----------
+const $ = (id) => document.getElementById(id);
+const btnStart = $("btn-start");
+const selDevice = $("sel-device");
+const status = $("status");
+const cvWave = $("cv-wave");
+const cvSpec = $("cv-spectrum");
+const cvMeter = $("cv-meter");
+const outDb = $("out-db");
+const outNote = $("out-note");
+const outHz = $("out-hz");
+const outCents = $("out-cents");
+const barVoice = $("bar-voice");
+const barTonal = $("bar-tonal");
+const barPerc = $("bar-perc");
+const barNoise = $("bar-noise");
+const valVoice = $("val-voice");
+const valTonal = $("val-tonal");
+const valPerc = $("val-perc");
+const valNoise = $("val-noise");
+const instrumentsStatus = $("instruments-status");
+const instrumentsList = $("instruments-list");
 
-function readUiFromDom() {
-  const g = (id) => document.getElementById(id);
-  const num = (id) => parseFloat(/** @type {HTMLInputElement} */ (g(id)).value);
-  ui.persistence = num("sl-persistence");
-  ui.silenceDissolve = num("sl-silence-dissolve");
-  ui.inputGain = num("sl-input-gain");
-  ui.lowWeight = num("sl-low-weight");
-  ui.midWeight = num("sl-mid-weight");
-  ui.highWeight = num("sl-high-weight");
-  ui.pulseWeight = num("sl-pulse-weight");
-  ui.noiseScale = num("sl-noise-scale");
-  ui.turbulence = num("sl-turbulence");
-  ui.density = num("sl-density");
-  ui.paintThreshold = num("sl-paint-threshold");
-  ui.paintCooldownMs = num("sl-paint-cooldown");
-  ui.paintFadeWhileSound = num("sl-paint-fade-sound");
-  ui.paintFadeSilenceMult = num("sl-paint-fade-silence-mult");
-  ui.paintFlatnessMax = num("sl-paint-flatness-max");
-  ui.paintRmsExcessMin = num("sl-paint-rms-excess-min");
-  ui.paintBandBodyMin = num("sl-paint-band-body-min");
+const capture = new AudioCapture();
+const instruments = new InstrumentDetector();
+
+// ---------- Estado que persiste entre frames ----------
+let peakDb = -60;
+let noteHold = null;
+let noteHoldFrames = 0;
+/** @type {Float32Array | null} */
+let prevSpectrum = null;
+const presenceSmooth = { voice: 0, tonal: 0, percussive: 0, noise: 0 };
+
+function setPresenceBar(fillEl, valEl, key, raw) {
+  presenceSmooth[key] = presenceSmooth[key] * 0.7 + raw * 0.3;
+  const v = presenceSmooth[key];
+  fillEl.style.width = `${Math.round(v * 100)}%`;
+  valEl.textContent = v.toFixed(2);
 }
 
-function bindSliders() {
-  const sliders = document.querySelectorAll('#controls input[type="range"]');
-  for (const el of sliders) {
-    el.addEventListener("input", () => {
-      readUiFromDom();
-      const span = document.querySelector(`[data-for="${el.id}"]`);
-      if (span) span.textContent = /** @type {HTMLInputElement} */ (el).value;
-      if (window._visualEngine) window._visualEngine.setParticleCount(ui.density);
+function clearPresenceBars() {
+  for (const k of Object.keys(presenceSmooth)) presenceSmooth[k] = 0;
+  setPresenceBar(barVoice, valVoice, "voice", 0);
+  setPresenceBar(barTonal, valTonal, "tonal", 0);
+  setPresenceBar(barPerc, valPerc, "percussive", 0);
+  setPresenceBar(barNoise, valNoise, "noise", 0);
+}
+
+function renderInstruments(results) {
+  instrumentsList.innerHTML = "";
+  if (!results.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = instruments.ready
+      ? "Ninguno por encima del umbral… toca o canta."
+      : "Modelo no cargado.";
+    instrumentsList.appendChild(li);
+    return;
+  }
+  for (const r of results) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>${r.name}</span><span class="score">${(r.score * 100).toFixed(0)}%</span>`;
+    instrumentsList.appendChild(li);
+  }
+}
+
+// ---------- Bucle principal ----------
+function frame() {
+  const waveform = capture.readWaveform();
+  const spectrum = capture.readSpectrum();
+
+  if (waveform && spectrum && capture.context) {
+    const level = rms(waveform);
+    const db = toDb(level);
+    peakDb = db > peakDb ? db : Math.max(-60, peakDb - 1);
+    outDb.textContent = db <= -60 ? "−∞" : db.toFixed(1);
+
+    const pitch = detectPitch(waveform, capture.context.sampleRate);
+    if (pitch) {
+      noteHold = pitch;
+      noteHoldFrames = 12;
+    } else if (noteHoldFrames > 0) {
+      noteHoldFrames--;
+    } else {
+      noteHold = null;
+    }
+
+    if (noteHold) {
+      const note = hzToNote(noteHold.hz);
+      outNote.textContent = note.label;
+      outHz.textContent = `${noteHold.hz.toFixed(1)} Hz`;
+      const sign = note.cents > 0 ? "+" : "";
+      outCents.textContent = `${sign}${note.cents} cents`;
+      outCents.style.color = Math.abs(note.cents) <= 10 ? "#22c55e" : "#eab308";
+    } else {
+      outNote.textContent = "—";
+      outHz.textContent = "";
+      outCents.textContent = "";
+    }
+
+    const presence = estimateSourcePresence({
+      spectrum,
+      binToHz: (i) => capture.binToHz(i),
+      pitch,
+      rms: level,
+      prevSpectrum,
     });
-  }
-  readUiFromDom();
-  for (const el of sliders) {
-    const span = document.querySelector(`[data-for="${el.id}"]`);
-    if (span) span.textContent = /** @type {HTMLInputElement} */ (el).value;
-  }
-}
+    setPresenceBar(barVoice, valVoice, "voice", presence.voice);
+    setPresenceBar(barTonal, valTonal, "tonal", presence.tonal);
+    setPresenceBar(barPerc, valPerc, "percussive", presence.percussive);
+    setPresenceBar(barNoise, valNoise, "noise", presence.noise);
 
-const sketch = (p) => {
-  /** @type {VisualEngine | null} */
-  let engine = null;
-
-  function canvasSize() {
-    // Lienzo a tamaño de ventana completa; el panel de controles va en overlay (CSS).
-    const vv = window.visualViewport;
-    const w = Math.max(320, Math.floor(vv?.width ?? window.innerWidth));
-    const h = Math.max(400, Math.floor(vv?.height ?? window.innerHeight));
-    return { w, h };
-  }
-
-  p.setup = () => {
-    const host = document.getElementById("canvas-host");
-    const { w, h } = canvasSize();
-    const canvas = p.createCanvas(w, h, p.WEBGL);
-    canvas.parent(host);
-    p.colorMode(p.HSB, 1, 1, 1, 1);
-    p.pixelDensity(Math.min(2, window.devicePixelRatio || 1));
-
-    // Fondo blanco (HSB: saturación 0, brillo 1). El velo del motor tiñe hacia el blanco.
-    p.background(0, 0, 1);
-
-    engine = new VisualEngine(p);
-    engine.setParticleCount(ui.density);
-    window._visualEngine = engine;
-  };
-
-  p.windowResized = () => {
-    const { w, h } = canvasSize();
-    p.resizeCanvas(w, h);
-    engine?.resize();
-    p.background(0, 0, 1);
-  };
-
-  p.draw = () => {
-    readUiFromDom();
-    audio.setGainLinear(ui.inputGain);
-
-    const features = audio.update();
-    const mapped = mapAudioToVisual(features, ui);
-
-    if (engine) {
-      engine.setPaintOptions({
-        threshold: ui.paintThreshold,
-        cooldownMs: ui.paintCooldownMs,
-        fadeWhileSound: ui.paintFadeWhileSound,
-        silenceDissolve: ui.silenceDissolve,
-        fadeSilenceMult: ui.paintFadeSilenceMult,
-        flatnessMax: ui.paintFlatnessMax,
-        rmsExcessMin: ui.paintRmsExcessMin,
-        bandBodyMin: ui.paintBandBodyMin,
+    // Instrumentos (ML): acumular audio y clasificar sin bloquear el frame.
+    if (instruments.ready) {
+      instruments.pushWaveform(waveform, capture.context.sampleRate);
+      instruments.maybeClassify().then((results) => {
+        renderInstruments(results);
+        if (instruments.filled) {
+          instrumentsStatus.textContent = results.length
+            ? `${results.length} instrumento(s) · AST/AudioSet`
+            : "Escuchando… (necesita ~1 s de audio)";
+        } else {
+          instrumentsStatus.textContent = "Llenando buffer (~1 s)…";
+        }
       });
-      engine.update(mapped, features);
-      engine.draw(mapped);
     }
-  };
-};
 
-function wireAudioButton() {
-  const btn = document.getElementById("btn-audio");
-  const status = document.getElementById("audio-status");
-  if (!btn || !status) return;
+    prevSpectrum = Float32Array.from(spectrum);
 
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    status.textContent = "Solicitando acceso al micrófono…";
-    try {
-      await audio.start();
-      await audio.resume();
-      status.textContent =
-        "Audio activo. Interpreta; observa cómo el silencio disuelve la materia.";
-    } catch (e) {
-      status.textContent =
-        "No se pudo acceder al micrófono. Revisa permisos del navegador.";
-      console.error(e);
-      btn.disabled = false;
-    }
-  });
+    drawMeter(cvMeter, db, peakDb);
+    drawWaveform(cvWave, waveform);
+    drawSpectrum(cvSpec, spectrum, (i) => capture.binToHz(i));
+  } else {
+    drawMeter(cvMeter, -60, -60);
+    drawWaveform(cvWave, null);
+    drawSpectrum(cvSpec, null, () => 0);
+    clearPresenceBars();
+    prevSpectrum = null;
+  }
+
+  requestAnimationFrame(frame);
 }
 
-bindSliders();
-wireAudioButton();
+// ---------- Dispositivos ----------
+async function refreshDeviceList() {
+  const devices = await AudioCapture.listInputDevices();
+  const current = selDevice.value;
+  selDevice.innerHTML = "";
+  const optDefault = document.createElement("option");
+  optDefault.value = "";
+  optDefault.textContent = "Predeterminado del sistema";
+  selDevice.appendChild(optDefault);
+  for (const d of devices) {
+    const opt = document.createElement("option");
+    opt.value = d.deviceId;
+    opt.textContent = d.label || `Entrada ${selDevice.options.length}`;
+    selDevice.appendChild(opt);
+  }
+  if ([...selDevice.options].some((o) => o.value === current)) selDevice.value = current;
+}
 
-// p5 global desde CDN
-// eslint-disable-next-line no-undef
-new p5(sketch);
+// ---------- Botón iniciar / detener ----------
+async function toggleCapture() {
+  btnStart.disabled = true;
+  try {
+    if (capture.running) {
+      await capture.stop();
+      instruments.reset();
+      renderInstruments([]);
+      instrumentsStatus.textContent = "Inactivo.";
+      btnStart.textContent = "Activar entrada de audio";
+      status.textContent = "Detenido.";
+      selDevice.disabled = false;
+      prevSpectrum = null;
+    } else {
+      status.textContent = "Pidiendo permiso al navegador…";
+      await capture.start(selDevice.value || undefined);
+      await refreshDeviceList();
+
+      // Cargar clasificador de instrumentos (ML; necesita red).
+      instrumentsStatus.textContent =
+        "Descargando modelo de instrumentos (primera vez puede tardar)…";
+      try {
+        await instruments.load();
+        instrumentsStatus.textContent = "Modelo listo · llenando buffer (~1 s)…";
+      } catch (modelErr) {
+        console.error(modelErr);
+        instrumentsStatus.textContent =
+          "No se pudo cargar el modelo (¿sin red?). El resto del análisis sigue.";
+      }
+
+      btnStart.textContent = "Detener";
+      status.textContent = `Capturando a ${capture.context.sampleRate} Hz · FFT ${capture.fftSize} · tono ~C1–C7`;
+      selDevice.disabled = true;
+    }
+  } catch (err) {
+    console.error(err);
+    status.textContent =
+      err.name === "NotAllowedError"
+        ? "Permiso denegado. Revisa el icono del micrófono en la barra del navegador."
+        : `Error: ${err.message}`;
+  } finally {
+    btnStart.disabled = false;
+  }
+}
+
+btnStart.addEventListener("click", toggleCapture);
+navigator.mediaDevices.addEventListener("devicechange", refreshDeviceList);
+
+refreshDeviceList();
+renderInstruments([]);
+requestAnimationFrame(frame);

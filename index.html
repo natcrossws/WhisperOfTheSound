@@ -3,134 +3,100 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Whisper of the Sound</title>
+  <title>Whisper of the Sound · Lección 1: captar el sonido</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
-  <main id="app">
-    <div id="canvas-host"></div>
-    <aside id="controls" aria-label="Parámetros">
+  <main>
+    <header>
       <h1>Whisper of the Sound</h1>
-      <p class="hint">
-        Instalación generativa: el micrófono alimenta texturas que acumulan memoria y se disuelven en el silencio.
+      <p class="subtitle">Lección 1 · Captar el sonido de instrumentos y voz</p>
+    </header>
+
+    <section class="controls">
+      <label>
+        Entrada
+        <select id="sel-device"></select>
+      </label>
+      <button type="button" id="btn-start" class="primary">Activar entrada de audio</button>
+      <p id="status" class="status" role="status">
+        Elige la entrada y pulsa el botón. El navegador pedirá permiso.
       </p>
-      <button type="button" id="btn-audio" class="primary">
-        Activar micrófono y audio
-      </button>
-      <p id="audio-status" class="status" role="status"></p>
+    </section>
 
-      <fieldset>
-        <legend>Memoria y disolución</legend>
-        <label>
-          Persistencia (trazo)
-          <input type="range" id="sl-persistence" min="0.02" max="0.35" step="0.01" value="0.12" />
-          <span class="val" data-for="sl-persistence"></span>
-        </label>
-        <label>
-          Velocidad de borrado en silencio
-          <input type="range" id="sl-silence-dissolve" min="0.05" max="0.6" step="0.01" value="0.22" />
-          <span class="val" data-for="sl-silence-dissolve"></span>
-        </label>
-      </fieldset>
+    <section class="readouts">
+      <div class="readout">
+        <span class="label">Nivel</span>
+        <span class="value"><span id="out-db">−∞</span><small> dBFS</small></span>
+      </div>
+      <div class="readout">
+        <span class="label">Nota</span>
+        <span class="value" id="out-note">—</span>
+        <span class="detail" id="out-hz"></span>
+        <span class="detail" id="out-cents"></span>
+      </div>
+    </section>
 
-      <fieldset>
-        <legend>Respuesta al sonido</legend>
-        <label>
-          Ganancia de entrada
-          <input type="range" id="sl-input-gain" min="0.5" max="4" step="0.1" value="1.6" />
-          <span class="val" data-for="sl-input-gain"></span>
-        </label>
-        <label>
-          Peso graves → peso denso
-          <input type="range" id="sl-low-weight" min="0" max="2" step="0.05" value="1" />
-          <span class="val" data-for="sl-low-weight"></span>
-        </label>
-        <label>
-          Peso medios → flujo
-          <input type="range" id="sl-mid-weight" min="0" max="2" step="0.05" value="1" />
-          <span class="val" data-for="sl-mid-weight"></span>
-        </label>
-        <label>
-          Peso agudos → ligereza
-          <input type="range" id="sl-high-weight" min="0" max="2" step="0.05" value="1" />
-          <span class="val" data-for="sl-high-weight"></span>
-        </label>
-        <label>
-          Ritmo / picos → pulsos
-          <input type="range" id="sl-pulse-weight" min="0" max="2" step="0.05" value="1" />
-          <span class="val" data-for="sl-pulse-weight"></span>
-        </label>
-      </fieldset>
-
-      <fieldset>
-        <legend>Pintura generativa</legend>
-        <p class="hint" style="margin-top:0">
-          Cada ataque o nota añade formas al lienzo; se acumulan y solo se disuelven con lentitud (más al callar).
-          Se filtra ruido de fondo con planitud espectral y nivel por encima del ambiente.
+    <section class="sources" aria-label="Tipos de fuente (heurística)">
+      <header class="sources-header">
+        <h2>Tipos de fuente</h2>
+        <p>
+          Heurística rápida (sin ML): presencias acústicas que pueden activarse a la vez.
         </p>
-        <label>
-          Umbral nuevas capas (nota / ataque)
-          <input type="range" id="sl-paint-threshold" min="0.2" max="0.55" step="0.01" value="0.38" />
-          <span class="val" data-for="sl-paint-threshold"></span>
-        </label>
-        <label>
-          Pausa mínima entre capas (ms)
-          <input type="range" id="sl-paint-cooldown" min="80" max="400" step="10" value="175" />
-          <span class="val" data-for="sl-paint-cooldown"></span>
-        </label>
-        <label>
-          Ruido: planitud máxima (más bajo = más estricto)
-          <input type="range" id="sl-paint-flatness-max" min="0.28" max="0.52" step="0.01" value="0.41" />
-          <span class="val" data-for="sl-paint-flatness-max"></span>
-        </label>
-        <label>
-          Señal clara mínima (por encima del fondo)
-          <input type="range" id="sl-paint-rms-excess-min" min="0.03" max="0.2" step="0.005" value="0.075" />
-          <span class="val" data-for="sl-paint-rms-excess-min"></span>
-        </label>
-        <label>
-          Cuerpo tonal mín. (graves/medios)
-          <input type="range" id="sl-paint-band-body-min" min="0.025" max="0.14" step="0.005" value="0.048" />
-          <span class="val" data-for="sl-paint-band-body-min"></span>
-        </label>
-        <label>
-          Borrado del lienzo mientras suena (más = más rápido)
-          <input type="range" id="sl-paint-fade-sound" min="0" max="7" step="0.2" value="1.2" />
-          <span class="val" data-for="sl-paint-fade-sound"></span>
-        </label>
-        <label>
-          Borrado extra en silencio (multiplicador)
-          <input type="range" id="sl-paint-fade-silence-mult" min="8" max="48" step="1" value="26" />
-          <span class="val" data-for="sl-paint-fade-silence-mult"></span>
-        </label>
-      </fieldset>
+      </header>
+      <ul class="source-bars">
+        <li>
+          <span class="src-label">Voz</span>
+          <div class="bar"><div id="bar-voice" class="fill voice"></div></div>
+          <span class="src-val" id="val-voice">0</span>
+        </li>
+        <li>
+          <span class="src-label">Tonal</span>
+          <div class="bar"><div id="bar-tonal" class="fill tonal"></div></div>
+          <span class="src-val" id="val-tonal">0</span>
+        </li>
+        <li>
+          <span class="src-label">Percusión</span>
+          <div class="bar"><div id="bar-perc" class="fill perc"></div></div>
+          <span class="src-val" id="val-perc">0</span>
+        </li>
+        <li>
+          <span class="src-label">Ruido</span>
+          <div class="bar"><div id="bar-noise" class="fill noise"></div></div>
+          <span class="src-val" id="val-noise">0</span>
+        </li>
+      </ul>
+    </section>
 
-      <fieldset>
-        <legend>Campo orgánico</legend>
-        <label>
-          Escala del ruido
-          <input type="range" id="sl-noise-scale" min="0.0004" max="0.006" step="0.0001" value="0.0018" />
-          <span class="val" data-for="sl-noise-scale"></span>
-        </label>
-        <label>
-          Turbulencia base
-          <input type="range" id="sl-turbulence" min="0.3" max="2.2" step="0.05" value="1" />
-          <span class="val" data-for="sl-turbulence"></span>
-        </label>
-        <label>
-          Densidad de partículas
-          <input type="range" id="sl-density" min="600" max="3200" step="100" value="1800" />
-          <span class="val" data-for="sl-density"></span>
-        </label>
-      </fieldset>
-    </aside>
+    <section class="instruments" aria-label="Instrumentos detectados">
+      <header class="sources-header">
+        <h2>Instrumentos (varios a la vez)</h2>
+        <p>
+          Modelo ML (AST / AudioSet): puede marcar piano, guitarra, batería, canto… a la vez.
+          La primera activación descarga el modelo (necesita red; puede tardar un poco).
+        </p>
+      </header>
+      <p id="instruments-status" class="instruments-status">Inactivo.</p>
+      <ul id="instruments-list" class="instruments-list"></ul>
+    </section>
+
+    <section class="scopes">
+      <canvas id="cv-meter" class="meter" aria-label="Medidor de nivel"></canvas>
+      <div class="scope-column">
+        <figure>
+          <canvas id="cv-wave" aria-label="Forma de onda"></canvas>
+          <figcaption>Forma de onda · tiempo → / amplitud ↑</figcaption>
+        </figure>
+        <figure>
+          <canvas id="cv-spectrum" aria-label="Espectro"></canvas>
+          <figcaption>Espectro · frecuencia (Hz, escala log) → / nivel (dB) ↑</figcaption>
+        </figure>
+      </div>
+    </section>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/p5@1.11.3/lib/p5.min.js"></script>
-  <script src="js/audioAnalyzer.js"></script>
-  <script src="js/mapping.js"></script>
-  <script src="js/generativePainting.js"></script>
-  <script src="js/visualEngine.js"></script>
-  <script src="js/main.js"></script>
+  <!-- type="module" nos da import/export. Requiere abrir la página desde un
+       servidor local (ver README), no con doble click al archivo. -->
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>
